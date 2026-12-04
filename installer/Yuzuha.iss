@@ -2,6 +2,9 @@
 #ifndef PayloadDir
   #error PayloadDir must identify a verified staged payload.
 #endif
+#ifndef ProgramUpgradePreview
+  #define PackagedProgramManifestSha GetSHA256OfFile(PayloadDir + "\.setup-payload.json")
+#endif
 #ifndef AppVersion
   #define AppVersion "0.3.5.4"
 #endif
@@ -528,11 +531,16 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var Error: String;
+var Error, OriginalExe: String;
 begin
   if CurUninstallStep = usUninstall then begin
     Error := Bridge(ExpandConstant('{app}\setup\Yuzuha.SetupBridge.exe'),'remove-program-registration',Q(ExpandConstant('{app}')),SW_HIDE);
     if Error <> '' then RaiseException(Error);
+    OriginalExe := ExpandConstant('{uninstallexe}');
+    Error := Bridge(ExpandConstant('{app}\setup\Yuzuha.SetupBridge.exe'),'remove-v033-legacy',
+      Q(ExpandConstant('{app}')) + ' ' + Q(OriginalExe) + ' ' + Q(InitialUninstallWaitWindow(OriginalExe)) +
+      ' ' + Q('{#PackagedProgramManifestSha}'),SW_HIDE);
+    if Error <> '' then Log('Legacy cleanup could not be completed: ' + Error);
   end;
 end;
 #endif

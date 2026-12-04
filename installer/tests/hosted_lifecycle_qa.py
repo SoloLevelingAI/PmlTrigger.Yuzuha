@@ -24,6 +24,11 @@ OWNER = "Yuzuha.Inno.Plan.v2"
 BRIDGE = "setup/Yuzuha.SetupBridge.exe"
 MANIFEST = ".setup-payload.json"
 MARKER = ".yuzuha-inno.json"
+OLD_MANIFEST_SHA = "5f18f52c1b40e87b013dff07191d1a438c89f992a6bf754a56654de6e5085a20"
+EDITED_BEFORE = "runtime/net10/e_sqlite3.dll"
+EDITED_AFTER = "PMLLIB/Addins/YuzuhaRpc.pmlobj"
+PROTECTED_INDEX = "PMLLIB/pml.index"
+UNMANAGED = "user-installed-settings.ini"
 SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS"]
 
 
@@ -381,7 +386,7 @@ def uninstall_program(work, program, uninstaller, expected, database, record, *,
     require(record["trackedProgramFilesRemoved"], "The uninstaller left tracked program files.")
 
 
-def observe_shortcuts(program):
+def observe_shortcuts(program, *, fingerprints=False):
     # Read only links targeting the verified synthetic installation directory.
     script = r"""
 $ErrorActionPreference = 'Stop'
@@ -395,7 +400,10 @@ $matches = foreach ($scope in @('Programs', 'CommonPrograms')) {
         if ($link -and ($link.Equals($target,[StringComparison]::OrdinalIgnoreCase) -or
                         $link.StartsWith($target+'\',[StringComparison]::OrdinalIgnoreCase))) {
             $relative = $file.FullName.Substring($folder.Length).TrimStart('\')
-            "$scope/$($relative.Replace('\','/'))"
+            [pscustomobject]@{
+                path = "$scope/$($relative.Replace('\','/'))"
+                sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
         }
     }
 }
@@ -408,18 +416,71 @@ ConvertTo-Json -InputObject @($matches | Where-Object { $_ }) -Compress
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     require(result.returncode == 0, "Could not inspect the installation's Start Menu shortcuts.")
-    return sorted(json.loads(result.stdout))
+    links = {item["path"]: item["sha256"] for item in json.loads(result.stdout)}
+    return links if fingerprints else sorted(links)
 
 
-def old_program_sample(old_media, new_media):
-    old = {row["path"]: row["sha256"] for row in json_file(old_media / MANIFEST)["files"]}
+def old_program_files(old_media, new_media):
+    manifest = old_media / MANIFEST
+    require(sha(manifest) == OLD_MANIFEST_SHA, "v0.3.3 installed-manifest identity changed.")
     current = {row["path"].casefold() for row in json_file(new_media / MANIFEST)["files"]}
-    old_only = [name for name in old if name.casefold() not in current]
-    # First cover legacy executables and assemblies, then representative resource files.
-    files = sorted(old_only, key=lambda name: (Path(name).suffix.lower() not in (".exe", ".dll"), name))
-    native = [name for name in files if Path(name).suffix.lower() in (".exe", ".dll")][:5]
-    resources = [name for name in files if Path(name).suffix.lower() not in (".exe", ".dll")][:4]
-    return len(old_only), {name: old[name] for name in native + resources}
+    old_files = {row["path"]: row["sha256"] for row in json_file(manifest)["files"]
+                 if row["path"].casefold() not in current}
+    require(len(old_files) == 46 and {EDITED_BEFORE, EDITED_AFTER, PROTECTED_INDEX} <= old_files.keys(),
+            "Unexpected set of v0.3.3-only program files.")
+    for name in old_files:
+        member_path(name)
+    return old_files
+
+
+def edit_legacy_fixture(program, name, original, payload):
+    file = program / name
+    require(file.is_file() and sha(file) == original, f"The old file differs from the package: {name}")
+    with file.open("ab") as stream:
+        stream.write(payload)
+    return sha(file)
+
+
+def legacy_uninstall_assets(program, old_uninstaller):
+    require(old_uninstaller.parent == program / "uninstall", "Unexpected legacy uninstaller location.")
+    return {file.relative_to(program).as_posix(): sha(file)
+            for file in (old_uninstaller.with_suffix(suffix) for suffix in (".exe", ".dat", ".msg"))
+            if file.is_file()}
+
+
+def verify_legacy_cleanup(program, reports, prior_reports, old_files, protected, result):
+    receipts = set(reports.glob("uninstall-v033-*/result.json")) - prior_reports
+    require(len(receipts) == 1, "Registered uninstall did not write exactly one legacy-cleanup receipt.")
+    document = json_file(receipts.pop())
+    require("reason" not in document, "Legacy receipt refused the upgrade attestation: " + str(document.get("reason")))
+    require(Path(document["root"]).resolve() == program and document["oldVersion"] == OLD.version,
+            "Legacy receipt belongs to a different install.")
+    rows = {row["path"]: row for row in document["files"]}
+    require(len(rows) == len(document["files"]) and rows.keys() == old_files.keys(),
+            "Legacy receipt did not account for the exact v0.3.3-only manifest.")
+    retained = {
+        EDITED_BEFORE: "modified-at-upgrade",
+        EDITED_AFTER: "modified-after-upgrade",
+        PROTECTED_INDEX: "unsafe-or-user-protected-path",
+    }
+    for name, row in rows.items():
+        reason = retained.get(name, "verified-v0.3.3-package-file")
+        status = "retained" if name in retained else "removed"
+        require(row["status"] == status and row["reason"] == reason,
+                f"Unexpected registered-uninstall disposition for {name}: {row['status']}/{row['reason']}.")
+        if status == "removed":
+            require(not (program / name).exists(), f"Old original still present after uninstall: {name}")
+    verify_legacy_protected(program, protected)
+    result.update(status="passed", removed=len(rows) - len(retained), retained=retained,
+                  protectedFilesSha256=protected, pathDispositions=list(rows.values()))
+
+    return {item["path"]: item for item in document["generatedArtifacts"]}
+
+
+def verify_legacy_protected(program, protected):
+    for name, digest in protected.items():
+        path = program / name
+        require(path.is_file() and sha(path) == digest, f"Missing or altered protected legacy fixture: {name}")
 
 
 def observe_old_files(program, old_files, uninstallers):
@@ -505,18 +566,52 @@ def run_lifecycle(work, reports, label, source_media, release, media, receipt, *
     uninstaller = old_uninstaller
 
     if cross_version:
-        old_count, old_files = old_program_sample(source_media, media)
-        receipt["oldOnlyManifestFiles"] = old_count
+        old_files = old_program_files(source_media, media)
+        receipt["oldOnlyManifestFiles"] = len(old_files)
         receipt["oldInstallObservation"] = observe_old_files(program, old_files, [old_uninstaller])
         require(all(item["matchesOld"] for item in receipt["oldInstallObservation"]["legacyManifestSample"].values()),
-                "Could not establish the old package file sample before upgrading.")
+                "Could not establish all v0.3.3-only package files before upgrading.")
+        old_artifacts = legacy_uninstall_assets(program, old_uninstaller)
+        require({old_uninstaller.relative_to(program).as_posix(),
+                 old_uninstaller.with_suffix(".dat").relative_to(program).as_posix()} <= old_artifacts.keys(),
+                "The old registered EXE and its associated data are required in this fixture.")
+        old_links = observe_shortcuts(program, fingerprints=True)
+        require(len(old_links) == 3 and all(name.startswith("CommonPrograms/Yuzuha/") for name in old_links),
+                "Could not establish the original three old shortcuts.")
+        generated = {**old_artifacts, **old_links}
+        protected = {PROTECTED_INDEX: old_files[PROTECTED_INDEX]}
+        protected[EDITED_BEFORE] = edit_legacy_fixture(program, EDITED_BEFORE, old_files[EDITED_BEFORE],
+                                                      b"\nSynthetic edit before upgrade.\n")
+        unmanaged = program / UNMANAGED
+        with unmanaged.open("xb") as stream:
+            stream.write(b"synthetic-user-input=true\n")
+        protected[UNMANAGED] = sha(unmanaged)
         upgrade = steps["upgrade-v0.3.5.6"] = {}
         prepared = plan_install(work, "upgrade", program, media, True, upgrade)
         require(prepared is not None, "New package could not preview the in-place upgrade.")
         check_files(work, expected, database)
         uninstaller = install(work, "upgrade", program, reports, media, release, prepared, upgrade)
         check_files(work, expected, database)
+        require(uninstaller != old_uninstaller, "Upgrade did not register a distinct new uninstaller.")
         upgrade["retained"] = len(expected)
+        evidence = json_file(program / MARKER)["legacyV033"]
+        require(evidence["currentManifestSha256"] == sha(media / MANIFEST),
+                "The upgrade did not bind the old file record to the tested candidate.")
+        captured = {row["path"]: row for row in evidence["files"]}
+        require(captured.keys() == old_files.keys() and len(captured) == len(evidence["files"]),
+                "The actual upgrade did not record all old-only files.")
+        for name, row in captured.items():
+            reason = {EDITED_BEFORE: "modified-at-upgrade", PROTECTED_INDEX: "unsafe-or-user-protected-path"}.get(name)
+            if reason:
+                require(row["status"] == "retained" and row["reason"] == reason,
+                        f"Upgrade misclassified a protected legacy file: {name}")
+            else:
+                require(row["status"] == "owned" and row["identity"], f"Upgrade failed to identify {name}.")
+        upgrade["legacyOwnership"] = {"owned": sum(row["status"] == "owned" for row in captured.values()),
+                                      "retained": sum(row["status"] == "retained" for row in captured.values())}
+        protected[EDITED_AFTER] = edit_legacy_fixture(program, EDITED_AFTER, old_files[EDITED_AFTER],
+                                                     b"\nSynthetic edit after upgrade.\n")
+        verify_legacy_protected(program, protected)
         generations = list(dict.fromkeys((old_uninstaller, uninstaller)))
         receipt["upgradedObservation"] = observe_old_files(program, old_files, generations)
         try:
@@ -525,16 +620,35 @@ def run_lifecycle(work, reports, label, source_media, release, media, receipt, *
         except (CheckFailed, OSError, ValueError, KeyError, StopIteration, subprocess.TimeoutExpired) as error:
             receipt["workbenchCheckError"] = safe_text(str(error))
             require(registrations() and uninstaller.is_file(), "Busy check changed the installed registration.")
+        require(observe_old_files(program, old_files, generations) == receipt["upgradedObservation"],
+                "Busy check changed the observed legacy program files or shortcuts.")
+        verify_legacy_protected(program, protected)
+        prior_legacy_reports = set(reports.glob("uninstall-v033-*/result.json"))
 
     remove = steps["uninstall-v0.3.5.6"] = {}
     uninstall_program(work, program, uninstaller, expected, database, remove)
     if cross_version:
         after = receipt["postUninstallObservation"] = observe_old_files(program, old_files, generations)
-        receipt["legacyResidueDetected"] = (
-            any(item["present"] for item in after["legacyManifestSample"].values())
-            or any(any(kind.values()) for kind in after["uninstallGenerations"].values())
-            or bool(after["shortcuts"])
-        )
+        cleanup_result = receipt["legacyProgramCleanup"] = {"status": "failed"}
+        try:
+            artifact_rows = verify_legacy_cleanup(program, reports, prior_legacy_reports, old_files,
+                                                  protected, cleanup_result)
+        except (CheckFailed, OSError, ValueError, KeyError) as error:
+            cleanup_result["status"] = "failed"
+            cleanup_result["error"] = safe_text(str(error))
+        after_assets = legacy_uninstall_assets(program, old_uninstaller)
+        after_links = observe_shortcuts(program, fingerprints=True)
+        unchanged = generated == {**after_assets, **after_links}
+        diagnosed = (cleanup_result["status"] == "passed"
+                     and all(artifact_rows.get(name, {}).get("status") == "retained" for name in generated))
+        current_removed = not any(after["uninstallGenerations"][uninstaller.relative_to(program).as_posix()].values())
+        receipt["legacyGeneratedFiles"] = {
+            "status": "retainedReleaseGap" if unchanged and diagnosed and current_removed else "failed",
+            "unchanged": unchanged,
+            "currentUninstallerFilesRemoved": current_removed,
+            "paths": {name: artifact_rows.get(name, {}).get("reason", "not reported") for name in generated}
+                     if cleanup_result["status"] == "passed" else {name: "not verified" for name in generated},
+        }
     else:
         remove["shortcuts"] = observe_shortcuts(program)
     receipt["sameDirectoryWasReset"] = not remove["ownershipMarkerRemains"] and (not program.exists() or not any(program.iterdir()))
@@ -557,12 +671,21 @@ def run_lifecycle(work, reports, label, source_media, release, media, receipt, *
     check_files(work, expected, database)
     reinstall["retained"] = len(expected)
     reinstall["shortcuts"] = observe_shortcuts(program)
+    if cross_version:
+        verify_legacy_protected(work / "PmlTrigger Program", protected)
     if cleanup:
         uninstall_program(work, program, final_uninstaller, expected, database, steps.setdefault("control-cleanup", {}),
                           label="control-cleanup")
 
     require(not receipt.get("workbenchCheckError"), "Live Workbench guard verification failed.")
-    require(not receipt.get("legacyResidueDetected"), "Legacy files, uninstall metadata or shortcuts remain after registered uninstall.")
+    require(reinstall["rootChoice"] == "same program directory", "Same-directory reinstall was refused.")
+    if cross_version:
+        require(cleanup_result["status"] == "passed",
+                "Approved legacy cleanup did not pass: " + str(cleanup_result.get("error")))
+        require(receipt["legacyGeneratedFiles"]["status"] == "retainedReleaseGap",
+                "The hosted fixture did not confirm the exact disposition of the generated files.")
+        require(not receipt["legacyGeneratedFiles"]["paths"],
+                "Legacy program cleanup passed; old generated uninstall files and shortcuts remain a release gap.")
 
 
 def main():
@@ -623,6 +746,12 @@ def main():
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as output:
             output.write("\n## PmlTwin hosted installer repair validation\n\n")
             output.write("One generated candidate was used in both paths. All workspaces are synthetic.\n\n")
+            upgrade = receipt["scenarios"].get("upgrade", {})
+            cleanup = upgrade.get("legacyProgramCleanup", {})
+            gap = upgrade.get("legacyGeneratedFiles", {})
+            output.write(f"- Approved legacy program cleanup: {cleanup.get('status', 'not reached')}\n")
+            output.write(f"- Generated uninstall files and shortcuts: {gap.get('status', 'not reached')}\n")
+            output.write(f"- Overall release gate: {receipt['status']}\n\n")
             output.write("\x60\x60\x60json\n" + json.dumps(receipt, indent=2, ensure_ascii=True) + "\n\x60\x60\x60\n")
 
 

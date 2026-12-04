@@ -27,6 +27,7 @@ internal static partial class SetupTests
             string root = Path.Combine(temp, "PmlTrigger.Test"), json = Path.Combine(temp, "client.json"), tx = Path.Combine(temp, "tx.json");
             Directory.CreateDirectory(root);
             TestUninstallProcessIdentity(root);
+            VerifyV033LegacyOwnership(temp);
             string isolated = Path.Combine(temp, "UserProtection"); Directory.CreateDirectory(isolated);
             string programFile = Path.Combine(isolated, "sample.pmlobj"); File.WriteAllText(programFile, "old package");
             File.WriteAllText(programFile, "user changes");

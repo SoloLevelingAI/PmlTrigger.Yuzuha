@@ -385,6 +385,7 @@ internal static partial class Program
         if ((bool?)plan["programFilesOnly"] == true && (string)ReadObject(manifest)["scope"] == "program")
             RequireProgramWriteAccess(plan, retainUnchanged);
         string report=RunDirectory(plan); Directory.CreateDirectory(report);
+        SaveV033UpgradeEvidence(plan, ReadObject(manifest), report);
         string backupDirectory = Directory.CreateDirectory(Path.Combine(report, "backup-" + Guid.NewGuid().ToString("N"))).FullName;
         var payload = ((JArray)plan["payload"]).OfType<JObject>().ToArray();
         var snapshots=new JArray();
@@ -432,6 +433,7 @@ internal static partial class Program
         var plan=VerifyPlan(planFile,hash,manifest,false); string report=RunDirectory(plan),root=(string)plan["root"];
         CommitConfigurationChanges(plan,report,(state,actual) =>
         {
+            BringV033EvidenceIntoState(state, plan, report);
             ReplaceProgramMarker(Marker(root),Utf8.GetBytes(state.ToString(Formatting.Indented)));
             using(var baseKey=RegistryKey.OpenBaseKey(RegistryHive.CurrentUser,RegistryView.Registry64))
             using(var key=baseKey.CreateSubKey((string)plan["registryKey"]))
@@ -616,6 +618,15 @@ internal static partial class Program
                 CheckProcesses(uninstallRoot, uninstall, waiter);
                 return true;
             case "remove-program-registration": RemoveProgramRegistration(Absolute(args[1])); return true;
+            case "remove-v033-legacy":
+                if (args.Length != 5 || !Regex.IsMatch(args[4], @"\A[0-9a-fA-F]{64}\z"))
+                    throw Bad("Invalid legacy removal arguments.");
+                string legacyRoot = Absolute(args[1]);
+                CheckPath(legacyRoot);
+                var legacyUninstall = VerifyCurrentUninstaller(legacyRoot, args[2], args[3], out var legacyWaiter);
+                CheckProcesses(legacyRoot, legacyUninstall, legacyWaiter);
+                WriteV033RemovalReceipt(legacyRoot, args[4]);
+                return true;
             default: return false;
         }
     }

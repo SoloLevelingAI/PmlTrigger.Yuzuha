@@ -126,7 +126,13 @@ def build_candidate(work, checkout, public_media, release, receipt, require, sha
     tests = invoke("run-SetupTests", [work / "Tests/SetupTests.exe"], env=unit_env)
     require(any("registered uninstall identity" in line and line.startswith("PASS:") for line in tests),
             "Precise uninstall-process regression did not report success.")
+    require(any(line.startswith("PASS: exact legacy file cleanup") for line in tests),
+            "Legacy file ownership regression did not report success.")
     receipt["unitChecks"] = sum(line.startswith("PASS:") for line in tests)
+    receipt["junctionFixture"] = (
+        "skipped" if any(line.startswith("SKIP: Windows refused creation of the isolated junction fixture.")
+                         for line in tests) else "passed"
+    )
     bridge = bridge_out / "Yuzuha.SetupBridge.exe"
     require(sha(bridge_out / "Newtonsoft.Json.dll") == original["setup/Newtonsoft.Json.dll"],
             "New bridge did not use the public runtime JSON dependency.")

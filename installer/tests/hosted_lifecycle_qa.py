@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -125,7 +126,7 @@ def safe_text(value):
     return line[:280]
 
 
-def command(exe, args, *, timeout, log=None):
+def command(exe, args, *, timeout, log=None, full_log=False):
     outcome = subprocess.run(
         [str(exe), *map(str, args)], stdin=subprocess.DEVNULL, capture_output=True,
         timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW,
@@ -138,7 +139,14 @@ def command(exe, args, *, timeout, log=None):
     if log and log.is_file():
         data = log.read_text(encoding="utf-8-sig", errors="replace")
         wanted = r"Inno Setup version|Install(ation)? process|Uninstall(ation)? process|exit code|error|fail|aborted"
-        record["inno"] = [safe_text(line) for line in data.splitlines() if re.search(wanted, line, re.I)][-16:]
+        lines = data.splitlines()
+        if full_log and outcome.returncode:
+            record["inno"] = [safe_text(line) for line in lines[-64:]]
+        else:
+            record["inno"] = [safe_text(line) for line in lines if re.search(wanted, line, re.I)][-16:]
+        errors = [safe_text(line) for line in lines if "internal error:" in line.lower()]
+        if errors:
+            record["internalErrors"] = errors[:12]
     return record
 
 
@@ -316,7 +324,7 @@ def seed_external(work):
     return {name: sha(work / name) for name in fixtures}
 
 
-def seed_legacy_knowledge(work, program, expected):
+def seed_local_knowledge(work, program, expected):
     knowledge = program / "knowledge"
     knowledge.mkdir(exist_ok=True)
     database, note = knowledge / "user.sqlite3", knowledge / "user-notes.md"
@@ -324,7 +332,7 @@ def seed_legacy_knowledge(work, program, expected):
     with sqlite3.connect(database) as db:
         db.execute("CREATE TABLE notes (body TEXT)")
         db.execute("INSERT INTO notes VALUES (?)", ("synthetic-only",))
-    note.write_bytes(b"# Local note written after the old installation\n")
+    note.write_bytes(b"# Local note written after installation\n")
     expected.update({p.relative_to(work).as_posix(): sha(p) for p in (database, note)})
     return database
 
@@ -339,6 +347,38 @@ def check_files(work, expected, database):
                     "Retained SQLite content is unreadable.")
 
 
+def uninstall_program(work, program, uninstaller, expected, database, record):
+    record["resolvedFrom"] = "Windows Uninstall registration"
+    guard_report = work / "uninstall-preflight.txt"
+    record["preflight"] = command(
+        program / BRIDGE, ["check-program-remove", program, f"--report={guard_report}"], timeout=60,
+    )
+    if guard_report.is_file():
+        record["preflight"]["message"] = safe_text(guard_report.read_text(encoding="utf-8-sig"))
+    require(record["preflight"]["exit"] == 0, "Installed helper refused uninstall preflight.")
+    require(uninstaller.with_suffix(".dat").is_file(), "Registered uninstaller has no matching Inno data file.")
+    log = work / "uninstall-inno.log"
+    record["uninstaller"] = command(
+        uninstaller, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={log}"],
+        timeout=130, log=log, full_log=True,
+    )
+    if record["uninstaller"]["exit"] == 0:
+        # Inno's temporary child can finish deleting the original EXE after it exits.
+        deadline = time.monotonic() + 12
+        while (registrations() or uninstaller.exists()) and time.monotonic() < deadline:
+            time.sleep(0.25)
+    record["registrationRemoved"] = not registrations()
+    record["trackedProgramFilesRemoved"] = not any(
+        path.exists() for path in (uninstaller, program / MANIFEST, program / BRIDGE)
+    )
+    record["ownershipMarkerRemains"] = (program / MARKER).exists()
+    check_files(work, expected, database)
+    record["retained"] = len(expected)
+    require(record["uninstaller"]["exit"] == 0, "Registered uninstaller returned a failure.")
+    require(record["registrationRemoved"], "Windows uninstall registration remains.")
+    require(record["trackedProgramFilesRemoved"], "The uninstaller left tracked program files.")
+
+
 def run_lifecycle(temp, receipt):
     require(not registrations(), "AppId already registered on the runner. Lifecycle refused.")
     reports = Path(os.environ["LOCALAPPDATA"]).resolve() / "YuzuhaToolkit" / "SetupReports"
@@ -346,41 +386,36 @@ def run_lifecycle(temp, receipt):
     work = Path(tempfile.mkdtemp(dir=temp, prefix="PmlTwin QA ")).resolve()
     receipt["runner"]["fixtureRoot"] = "$RUNNER_TEMP/" + work.name
     steps = receipt["steps"]
-    for release in (OLD, NEW):
-        steps[f"media-{release.version}"] = {}
-    old_media = fetch_release(work, OLD, steps[f"media-{OLD.version}"])
-    new_media = fetch_release(work, NEW, steps[f"media-{NEW.version}"])
+    cross_version = receipt["scenario"] == "upgrade"
+    old_media = None
+    if cross_version:
+        old_media = fetch_release(work, OLD, steps.setdefault("media-0.3.3", {}))
+    new_media = fetch_release(work, NEW, steps.setdefault("media-0.3.5.6", {}))
     expected = seed_external(work)
     program = work / "PmlTrigger Program"
 
-    first = steps["initial-v0.3.3"] = {}
-    prepared = plan_install(work, "initial", program, old_media, False, first)
-    require(prepared is not None, "Old clean-install preview failed.")
+    release, media = (OLD, old_media) if cross_version else (NEW, new_media)
+    first = steps[f"initial-v{release.version}"] = {}
+    prepared = plan_install(work, "initial", program, media, False, first)
+    require(prepared is not None, "Clean-install preview failed.")
     check_files(work, expected, None)
-    install(work, "initial", program, reports, old_media, OLD, prepared, first)
+    uninstaller = install(work, "initial", program, reports, media, release, prepared, first)
     check_files(work, expected, None)
-    database = seed_legacy_knowledge(work, program, expected)
+    database = seed_local_knowledge(work, program, expected)
     first["retained"] = len(expected)
     receipt["fixtureSha256"] = expected
 
-    upgrade = steps["upgrade-v0.3.5.6"] = {}
-    prepared = plan_install(work, "upgrade", program, new_media, True, upgrade)
-    require(prepared is not None, "New package could not preview the in-place upgrade.")
-    check_files(work, expected, database)
-    uninstaller = install(work, "upgrade", program, reports, new_media, NEW, prepared, upgrade)
-    check_files(work, expected, database)
-    upgrade["retained"] = len(expected)
+    if cross_version:
+        upgrade = steps["upgrade-v0.3.5.6"] = {}
+        prepared = plan_install(work, "upgrade", program, new_media, True, upgrade)
+        require(prepared is not None, "New package could not preview the in-place upgrade.")
+        check_files(work, expected, database)
+        uninstaller = install(work, "upgrade", program, reports, new_media, NEW, prepared, upgrade)
+        check_files(work, expected, database)
+        upgrade["retained"] = len(expected)
 
     remove = steps["uninstall-v0.3.5.6"] = {}
-    remove["resolvedFrom"] = "Windows Uninstall registration"
-    log = work / "uninstall-inno.log"
-    remove["uninstaller"] = command(uninstaller, [*SILENT, f"/LOG={log}"], timeout=130, log=log)
-    require(remove["uninstaller"]["exit"] == 0, "Registered uninstaller returned a failure.")
-    require(not registrations(), "Windows uninstall registration remains.")
-    require(not any(p.exists() for p in (uninstaller, program / MANIFEST, program / BRIDGE)),
-            "The uninstaller left tracked program files.")
-    check_files(work, expected, database)
-    remove.update(registrationRemoved=True, trackedProgramFilesRemoved=True, retained=len(expected))
+    uninstall_program(work, program, uninstaller, expected, database, remove)
 
     reinstall = steps["reinstall-v0.3.5.6"] = {}
     prepared = plan_install(work, "reinstall-same", program, new_media, (program / MARKER).exists(), reinstall)
@@ -400,27 +435,35 @@ def run_lifecycle(temp, receipt):
     check_files(work, expected, database)
     reinstall["retained"] = len(expected)
 
-
 def main():
     try:
         temp = hosted_runner()
     except (Refusal, OSError, KeyError) as error:
         print("REFUSED before downloads or installation:", safe_text(str(error)), file=sys.stderr)
         return 3
+    scenario = os.environ.get("PMLTWIN_TEST_SCENARIO")
+    if scenario not in ("upgrade", "clean"):
+        print("REFUSED: Choose the approved upgrade or clean scenario.", file=sys.stderr)
+        return 3
     version = sys.getwindowsversion()
     receipt = {
+        "scenario": scenario,
         "status": "failed",
         "scope": "Real public installers, synthetic user data, no AVEVA runtime",
         "commit": os.environ["GITHUB_SHA"],
         "runner": {
             "environment": os.environ["RUNNER_ENVIRONMENT"], "imageOS": os.environ.get("ImageOS"),
             "imageVersion": os.environ.get("ImageVersion"), "build": version.build,
-            "elevated": True, "filesystem": fs_type(temp),
+            "elevated": True, "filesystem": fs_type(temp), "volume": temp.drive,
         },
         "steps": {},
     }
     try:
         run_lifecycle(temp, receipt)
+        internal_error_phases = [
+            name for name, phase in receipt["steps"].items() if phase.get("setup", {}).get("internalErrors")
+        ]
+        require(not internal_error_phases, "Inno logged internal errors in " + ", ".join(internal_error_phases))
         receipt["status"] = "passed"
         return 0
     except (CheckFailed, OSError, ValueError, KeyError, subprocess.TimeoutExpired, sqlite3.Error) as error:

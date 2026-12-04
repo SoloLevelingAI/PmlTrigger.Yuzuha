@@ -1,5 +1,10 @@
 name: development-quality
-on: [workflow_dispatch, push, pull_request]
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches-ignore:
+      - 'codex/qa/windows-lifecycle-20261204-bf31'
 permissions:
   contents: read
 jobs:

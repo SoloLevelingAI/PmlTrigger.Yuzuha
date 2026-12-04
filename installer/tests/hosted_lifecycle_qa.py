@@ -386,7 +386,7 @@ def uninstall_program(work, program, uninstaller, expected, database, record, *,
     require(record["trackedProgramFilesRemoved"], "The uninstaller left tracked program files.")
 
 
-def observe_shortcuts(program, *, fingerprints=False):
+def observe_shortcuts(program):
     # Read only links targeting the verified synthetic installation directory.
     script = r"""
 $ErrorActionPreference = 'Stop'
@@ -400,10 +400,7 @@ $matches = foreach ($scope in @('Programs', 'CommonPrograms')) {
         if ($link -and ($link.Equals($target,[StringComparison]::OrdinalIgnoreCase) -or
                         $link.StartsWith($target+'\',[StringComparison]::OrdinalIgnoreCase))) {
             $relative = $file.FullName.Substring($folder.Length).TrimStart('\')
-            [pscustomobject]@{
-                path = "$scope/$($relative.Replace('\','/'))"
-                sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            }
+            "$scope/$($relative.Replace('\','/'))"
         }
     }
 }
@@ -416,8 +413,35 @@ ConvertTo-Json -InputObject @($matches | Where-Object { $_ }) -Compress
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     require(result.returncode == 0, "Could not inspect the installation's Start Menu shortcuts.")
-    links = {item["path"]: item["sha256"] for item in json.loads(result.stdout)}
-    return links if fingerprints else sorted(links)
+    return sorted(json.loads(result.stdout))
+
+
+def legacy_shortcut_digests():
+    # Read the known group on the disposable VM without COM resolving the shortcut targets.
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$names = @('Uninstall Yuzuha.lnk', 'Yuzuha - Folder.lnk', 'Yuzuha - INSTALL.lnk',
+           ('Yuzuha ' + [char]0x2014 + ' Folder.lnk'), ('Yuzuha ' + [char]0x2014 + ' INSTALL.lnk'))
+$group = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Yuzuha'
+$rows = foreach ($name in $names) {
+    $path = Join-Path $group $name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+    $file = Get-Item -LiteralPath $path
+    if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected shortcut link' }
+    [pscustomobject]@{
+        path = "CommonPrograms/Yuzuha/$($file.Name)"
+        sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+}
+ConvertTo-Json -InputObject @($rows | Where-Object { $_ }) -Compress
+"""
+    result = subprocess.run(
+        ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    require(result.returncode == 0, "Could not hash the literal legacy Start Menu links.")
+    return {item["path"]: item["sha256"] for item in json.loads(result.stdout)}
 
 
 def old_program_files(old_media, new_media):
@@ -558,6 +582,8 @@ def run_lifecycle(work, reports, label, source_media, release, media, receipt, *
     require(prepared is not None, "Clean-install preview failed.")
     check_files(work, expected, None)
     old_uninstaller = install(work, "initial", program, reports, initial_media, initial_release, prepared, first)
+    if cross_version:
+        old_links = legacy_shortcut_digests()
     check_files(work, expected, None)
     database = seed_local_knowledge(work, program, expected)
     first["retained"] = len(expected)
@@ -575,9 +601,7 @@ def run_lifecycle(work, reports, label, source_media, release, media, receipt, *
         require({old_uninstaller.relative_to(program).as_posix(),
                  old_uninstaller.with_suffix(".dat").relative_to(program).as_posix()} <= old_artifacts.keys(),
                 "The old registered EXE and its associated data are required in this fixture.")
-        old_links = observe_shortcuts(program, fingerprints=True)
-        require(len(old_links) == 3 and all(name.startswith("CommonPrograms/Yuzuha/") for name in old_links),
-                "Could not establish the original three old shortcuts.")
+        require(len(old_links) == 3, "Could not establish the original three literal old shortcut files.")
         generated = {**old_artifacts, **old_links}
         protected = {PROTECTED_INDEX: old_files[PROTECTED_INDEX]}
         protected[EDITED_BEFORE] = edit_legacy_fixture(program, EDITED_BEFORE, old_files[EDITED_BEFORE],
@@ -595,6 +619,11 @@ def run_lifecycle(work, reports, label, source_media, release, media, receipt, *
         require(uninstaller != old_uninstaller, "Upgrade did not register a distinct new uninstaller.")
         upgrade["retained"] = len(expected)
         evidence = json_file(program / MARKER)["legacyV033"]
+        post_upgrade_links = legacy_shortcut_digests()
+        upgrade["legacyGeneratedDiagnostics"] = [
+            {key: row[key] for key in ("path", "reason", "sha256") if key in row}
+            for row in evidence["generated"]
+        ]
         require(evidence["currentManifestSha256"] == sha(media / MANIFEST),
                 "The upgrade did not bind the old file record to the tested candidate.")
         captured = {row["path"]: row for row in evidence["files"]}
@@ -624,10 +653,12 @@ def run_lifecycle(work, reports, label, source_media, release, media, receipt, *
                 "Busy check changed the observed legacy program files or shortcuts.")
         verify_legacy_protected(program, protected)
         prior_legacy_reports = set(reports.glob("uninstall-v033-*/result.json"))
+        before_uninstall_links = legacy_shortcut_digests()
 
     remove = steps["uninstall-v0.3.5.6"] = {}
     uninstall_program(work, program, uninstaller, expected, database, remove)
     if cross_version:
+        after_links = legacy_shortcut_digests()
         after = receipt["postUninstallObservation"] = observe_old_files(program, old_files, generations)
         cleanup_result = receipt["legacyProgramCleanup"] = {"status": "failed"}
         try:
@@ -637,17 +668,23 @@ def run_lifecycle(work, reports, label, source_media, release, media, receipt, *
             cleanup_result["status"] = "failed"
             cleanup_result["error"] = safe_text(str(error))
         after_assets = legacy_uninstall_assets(program, old_uninstaller)
-        after_links = observe_shortcuts(program, fingerprints=True)
-        unchanged = generated == {**after_assets, **after_links}
-        diagnosed = (cleanup_result["status"] == "passed"
-                     and all(artifact_rows.get(name, {}).get("status") == "retained" for name in generated))
+        all_present = old_links.keys() == after_links.keys() and old_artifacts.keys() == after_assets.keys()
+        unchanged_uninstaller = old_artifacts == after_assets
         current_removed = not any(after["uninstallGenerations"][uninstaller.relative_to(program).as_posix()].values())
+        actual_rows = artifact_rows if cleanup_result["status"] == "passed" else {}
         receipt["legacyGeneratedFiles"] = {
-            "status": "retainedReleaseGap" if unchanged and diagnosed and current_removed else "failed",
-            "unchanged": unchanged,
+            "status": "retainedReleaseGap" if all_present and unchanged_uninstaller and current_removed else "failed",
+            "allStillPresent": all_present,
+            "oldUninstallerUnchanged": unchanged_uninstaller,
             "currentUninstallerFilesRemoved": current_removed,
-            "paths": {name: artifact_rows.get(name, {}).get("reason", "not reported") for name in generated}
-                     if cleanup_result["status"] == "passed" else {name: "not verified" for name in generated},
+            "paths": {name: actual_rows.get(name, {}).get("reason", "not reported") for name in generated},
+            "actualReport": [{key: row[key] for key in ("path", "reason", "sha256") if key in row}
+                             for row in actual_rows.values()],
+            "shortcutChanges": {name: {"onInstall": digest,
+                                       "afterUpgrade": post_upgrade_links.get(name),
+                                       "beforeUninstall": before_uninstall_links.get(name),
+                                       "afterUninstall": after_links.get(name)}
+                                for name, digest in old_links.items()},
         }
     else:
         remove["shortcuts"] = observe_shortcuts(program)

@@ -604,7 +604,17 @@ internal static partial class Program
             case "abort-plan": AbortPlan(args[1]); return true;
             case "check-remove": UninstallPlan(Full(args[1]),true); return true;
             case "remove-plan": UninstallPlan(Full(args[1]),false); return true;
-            case "check-program-remove": CheckProcesses(Absolute(args[1])); return true;
+            case "check-program-remove":
+                if (args.Length != 2 && args.Length != 4) throw Bad("Invalid uninstall preflight arguments.");
+                string uninstallRoot = Absolute(args[1]);
+                UninstallProcess uninstall = null, waiter = null;
+                if (args.Length == 4)
+                {
+                    CheckPath(uninstallRoot);
+                    uninstall = VerifyCurrentUninstaller(uninstallRoot, args[2], args[3], out waiter);
+                }
+                CheckProcesses(uninstallRoot, uninstall, waiter);
+                return true;
             case "remove-program-registration": RemoveProgramRegistration(Absolute(args[1])); return true;
             default: return false;
         }

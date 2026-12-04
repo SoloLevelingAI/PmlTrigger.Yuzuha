@@ -47,7 +47,7 @@ internal static partial class Program
             cursor = Path.GetDirectoryName(cursor);
         }
     }
-    static void CheckProcesses(string root)
+    static void CheckProcesses(string root, UninstallProcess uninstall = null, UninstallProcess waiter = null)
     {
         foreach (Process process in Process.GetProcesses())
         using (process)
@@ -61,7 +61,8 @@ internal static partial class Program
             try
             {
                 string path = process.MainModule.FileName;
-                if (Same(Full(path), Path.Combine(root, "uninstall", "unins000.exe"))) continue;
+                var allowed = uninstall?.Id == process.Id ? uninstall : waiter;
+                if (allowed?.Id == process.Id && allowed.Matches(process.Id, Full(path), process.StartTime.ToUniversalTime())) continue;
                 if (Full(path).StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Close the process using the installation: " + name);
             }

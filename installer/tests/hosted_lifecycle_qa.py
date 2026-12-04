@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import sqlite3
 import stat
@@ -13,7 +14,7 @@ import sys
 import tempfile
 import time
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 REPOSITORY = "SoloLevelingAI/PmlTrigger.Yuzuha"
@@ -286,7 +287,7 @@ def install(work, label, program, reports, media, release, prepared, record):
             "Setup or approved preview changed before execution.")
     log = work / f"{label}-inno.log"
     record["setup"] = command(
-        exe, ["/LANG=english", *SILENT, "/NOICONS", f"/DIR={program}", f"/PLAN={plan}",
+        exe, ["/LANG=english", *SILENT, f"/DIR={program}", f"/PLAN={plan}",
               f"/PLANHASH={record['preview']['planSha256']}", f"/LOG={log}"], timeout=210, log=log,
     )
     result_file = reports / plan_id / "result.json"
@@ -297,6 +298,7 @@ def install(work, label, program, reports, media, release, prepared, record):
             record["setup"]["bridgeError"] = safe_text(result["error"])
     require(record["setup"]["exit"] == 0 and record["setup"].get("bridgeResult") == "success",
             f"{label}: Setup or the installer's result.json did not report success.")
+    require(not record["setup"].get("internalErrors"), f"{label}: Inno logged internal errors.")
     marker = json_file(program / MARKER)
     require(marker["owner"] == OWNER and Path(marker["root"]).resolve() == program
             and Path(marker["lastReport"]).resolve() == result_file.parent
@@ -347,9 +349,9 @@ def check_files(work, expected, database):
                     "Retained SQLite content is unreadable.")
 
 
-def uninstall_program(work, program, uninstaller, expected, database, record):
+def uninstall_program(work, program, uninstaller, expected, database, record, *, label="uninstall"):
     record["resolvedFrom"] = "Windows Uninstall registration"
-    guard_report = work / "uninstall-preflight.txt"
+    guard_report = work / f"{label}-preflight.txt"
     record["preflight"] = command(
         program / BRIDGE, ["check-program-remove", program, f"--report={guard_report}"], timeout=60,
     )
@@ -357,7 +359,7 @@ def uninstall_program(work, program, uninstaller, expected, database, record):
         record["preflight"]["message"] = safe_text(guard_report.read_text(encoding="utf-8-sig"))
     require(record["preflight"]["exit"] == 0, "Installed helper refused uninstall preflight.")
     require(uninstaller.with_suffix(".dat").is_file(), "Registered uninstaller has no matching Inno data file.")
-    log = work / "uninstall-inno.log"
+    log = work / f"{label}-inno.log"
     record["uninstaller"] = command(
         uninstaller, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={log}"],
         timeout=130, log=log, full_log=True,
@@ -379,46 +381,166 @@ def uninstall_program(work, program, uninstaller, expected, database, record):
     require(record["trackedProgramFilesRemoved"], "The uninstaller left tracked program files.")
 
 
-def run_lifecycle(temp, receipt):
-    require(not registrations(), "AppId already registered on the runner. Lifecycle refused.")
-    reports = Path(os.environ["LOCALAPPDATA"]).resolve() / "YuzuhaToolkit" / "SetupReports"
-    require(not reports.exists(), "Existing PmlTwin setup reports on the runner. Lifecycle refused.")
-    work = Path(tempfile.mkdtemp(dir=temp, prefix="PmlTwin QA ")).resolve()
-    receipt["runner"]["fixtureRoot"] = "$RUNNER_TEMP/" + work.name
-    steps = receipt["steps"]
-    cross_version = receipt["scenario"] == "upgrade"
-    old_media = None
-    if cross_version:
-        old_media = fetch_release(work, OLD, steps.setdefault("media-0.3.3", {}))
-    new_media = fetch_release(work, NEW, steps.setdefault("media-0.3.5.6", {}))
+def observe_shortcuts(program):
+    # Read only links targeting the verified synthetic installation directory.
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$target = $env:PMLTWIN_QA_SHORTCUT_ROOT
+$shell = New-Object -ComObject WScript.Shell
+$matches = foreach ($scope in @('Programs', 'CommonPrograms')) {
+    $folder = [Environment]::GetFolderPath($scope)
+    if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { continue }
+    foreach ($file in Get-ChildItem -LiteralPath $folder -Recurse -File -Filter '*.lnk' -ErrorAction SilentlyContinue) {
+        $link = $shell.CreateShortcut($file.FullName).TargetPath
+        if ($link -and ($link.Equals($target,[StringComparison]::OrdinalIgnoreCase) -or
+                        $link.StartsWith($target+'\',[StringComparison]::OrdinalIgnoreCase))) {
+            $relative = $file.FullName.Substring($folder.Length).TrimStart('\')
+            "$scope/$($relative.Replace('\','/'))"
+        }
+    }
+}
+ConvertTo-Json -InputObject @($matches | Where-Object { $_ }) -Compress
+"""
+    env = dict(os.environ, PMLTWIN_QA_SHORTCUT_ROOT=str(program))
+    result = subprocess.run(
+        ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], env=env,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    require(result.returncode == 0, "Could not inspect the installation's Start Menu shortcuts.")
+    return sorted(json.loads(result.stdout))
+
+
+def old_program_sample(old_media, new_media):
+    old = {row["path"]: row["sha256"] for row in json_file(old_media / MANIFEST)["files"]}
+    current = {row["path"].casefold() for row in json_file(new_media / MANIFEST)["files"]}
+    old_only = [name for name in old if name.casefold() not in current]
+    # First cover legacy executables and assemblies, then representative resource files.
+    files = sorted(old_only, key=lambda name: (Path(name).suffix.lower() not in (".exe", ".dll"), name))
+    native = [name for name in files if Path(name).suffix.lower() in (".exe", ".dll")][:5]
+    resources = [name for name in files if Path(name).suffix.lower() not in (".exe", ".dll")][:4]
+    return len(old_only), {name: old[name] for name in native + resources}
+
+
+def observe_old_files(program, old_files, uninstallers):
+    items = {}
+    for name, expected in old_files.items():
+        file = program / Path(name)
+        items[name] = {"present": file.is_file(), "matchesOld": file.is_file() and sha(file) == expected}
+    executables = {}
+    for file in uninstallers:
+        executables[file.relative_to(program).as_posix()] = {
+            "exe": file.is_file(), "dat": file.with_suffix(".dat").is_file(), "msg": file.with_suffix(".msg").is_file(),
+        }
+    return {"legacyManifestSample": items, "uninstallGenerations": executables, "shortcuts": observe_shortcuts(program)}
+
+
+def verify_busy_workbench(work, program, uninstaller, media, expected, database, receipt):
+    relative = "runtime/desktop/PmlTwin.Workbench.exe"
+    entry = next(row for row in json_file(media / MANIFEST)["files"] if row["path"] == relative)
+    exe = program / relative
+    require(sha(exe) == entry["sha256"], "Installed Workbench does not match the candidate.")
+    workspace = work / "Synthetic Workbench"
+    workspace.mkdir()
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    before = registrations()
+    tracked = {file: sha(file) for file in (program / MANIFEST, program / MARKER, uninstaller)}
+    process = None
+    try:
+        process = subprocess.Popen(
+            [str(exe), "--workspace", str(workspace)], cwd=exe.parent, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, startupinfo=startup,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        # Wait for hosted WPF process startup before observing the actual registered uninstall command.
+        time.sleep(2)
+        receipt["workbench"] = {"image": relative, "sha256": entry["sha256"], "running": process.poll() is None,
+                                "launchArgument": "--workspace (synthetic runner directory)"}
+        require(process.poll() is None, "Workbench exited before the live-process check.")
+        log = work / "busy-uninstall-inno.log"
+        receipt["uninstaller"] = command(
+            uninstaller, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={log}"],
+            timeout=60, log=log, full_log=True,
+        )
+        refusal = receipt["uninstaller"]
+        expected_reason = "close the process using the installation: pmltwin.workbench"
+        receipt["busyRefused"] = refusal["exit"] != 0 and any(
+            expected_reason in line.lower() for line in refusal.get("inno", [])
+        )
+        require(receipt["busyRefused"], "The registered uninstaller did not refuse the live Workbench as expected.")
+        require(process.poll() is None, "The uninstaller ended the test Workbench process.")
+        require(registrations() == before and all(path.is_file() and sha(path) == digest
+                                                 for path, digest in tracked.items()),
+                "The busy uninstall attempt changed the installation.")
+        check_files(work, expected, database)
+        receipt["installationAndFixturesUnchanged"] = True
+    finally:
+        # Own and close only the exact disposable Workbench test process started above.
+        if process is not None and process.poll() is None:
+            process.terminate()
+            process.wait(timeout=15)
+            receipt["testProcessStopped"] = True
+
+
+def run_lifecycle(work, reports, label, source_media, release, media, receipt, *, cleanup=False):
+    require(not registrations(), "AppId already registered before the isolated scenario.")
+    work.mkdir()
+    steps = receipt["steps"] = {}
+    cross_version = label == "upgrade"
     expected = seed_external(work)
     program = work / "PmlTrigger Program"
-
-    release, media = (OLD, old_media) if cross_version else (NEW, new_media)
-    first = steps[f"initial-v{release.version}"] = {}
-    prepared = plan_install(work, "initial", program, media, False, first)
+    initial_release, initial_media = (OLD, source_media) if cross_version else (release, media)
+    first = steps[f"initial-v{initial_release.version}"] = {}
+    prepared = plan_install(work, "initial", program, initial_media, False, first)
     require(prepared is not None, "Clean-install preview failed.")
     check_files(work, expected, None)
-    uninstaller = install(work, "initial", program, reports, media, release, prepared, first)
+    old_uninstaller = install(work, "initial", program, reports, initial_media, initial_release, prepared, first)
     check_files(work, expected, None)
     database = seed_local_knowledge(work, program, expected)
     first["retained"] = len(expected)
+    first["shortcuts"] = observe_shortcuts(program)
     receipt["fixtureSha256"] = expected
+    uninstaller = old_uninstaller
 
     if cross_version:
+        old_count, old_files = old_program_sample(source_media, media)
+        receipt["oldOnlyManifestFiles"] = old_count
+        receipt["oldInstallObservation"] = observe_old_files(program, old_files, [old_uninstaller])
+        require(all(item["matchesOld"] for item in receipt["oldInstallObservation"]["legacyManifestSample"].values()),
+                "Could not establish the old package file sample before upgrading.")
         upgrade = steps["upgrade-v0.3.5.6"] = {}
-        prepared = plan_install(work, "upgrade", program, new_media, True, upgrade)
+        prepared = plan_install(work, "upgrade", program, media, True, upgrade)
         require(prepared is not None, "New package could not preview the in-place upgrade.")
         check_files(work, expected, database)
-        uninstaller = install(work, "upgrade", program, reports, new_media, NEW, prepared, upgrade)
+        uninstaller = install(work, "upgrade", program, reports, media, release, prepared, upgrade)
         check_files(work, expected, database)
         upgrade["retained"] = len(expected)
+        generations = list(dict.fromkeys((old_uninstaller, uninstaller)))
+        receipt["upgradedObservation"] = observe_old_files(program, old_files, generations)
+        try:
+            verify_busy_workbench(work, program, uninstaller, media, expected, database,
+                                  steps.setdefault("busy-workbench-uninstall", {}))
+        except (CheckFailed, OSError, ValueError, KeyError, StopIteration, subprocess.TimeoutExpired) as error:
+            receipt["workbenchCheckError"] = safe_text(str(error))
+            require(registrations() and uninstaller.is_file(), "Busy check changed the installed registration.")
 
     remove = steps["uninstall-v0.3.5.6"] = {}
     uninstall_program(work, program, uninstaller, expected, database, remove)
+    if cross_version:
+        after = receipt["postUninstallObservation"] = observe_old_files(program, old_files, generations)
+        receipt["legacyResidueDetected"] = (
+            any(item["present"] for item in after["legacyManifestSample"].values())
+            or any(any(kind.values()) for kind in after["uninstallGenerations"].values())
+            or bool(after["shortcuts"])
+        )
+    else:
+        remove["shortcuts"] = observe_shortcuts(program)
+    receipt["sameDirectoryWasReset"] = not remove["ownershipMarkerRemains"] and (not program.exists() or not any(program.iterdir()))
 
     reinstall = steps["reinstall-v0.3.5.6"] = {}
-    prepared = plan_install(work, "reinstall-same", program, new_media, (program / MARKER).exists(), reinstall)
+    prepared = plan_install(work, "reinstall-same", program, media, (program / MARKER).exists(), reinstall)
     if prepared is None:
         detail = reinstall["preview"].get("diagnostic", [])
         require(any("Nonempty unowned directory" in line for line in detail),
@@ -426,14 +548,22 @@ def run_lifecycle(temp, receipt):
         reinstall["sameDirectoryRefusal"] = reinstall.pop("preview")
         reinstall["rootChoice"] = "new clean program directory; original knowledge left in place"
         program = work / "PmlTrigger Program Reinstall"
-        prepared = plan_install(work, "reinstall-clean", program, new_media, False, reinstall)
+        prepared = plan_install(work, "reinstall-clean", program, media, False, reinstall)
         require(prepared is not None, "Clean-directory reinstall preview failed.")
     else:
         reinstall["rootChoice"] = "same program directory"
     check_files(work, expected, database)
-    install(work, "reinstall", program, reports, new_media, NEW, prepared, reinstall)
+    final_uninstaller = install(work, "reinstall", program, reports, media, release, prepared, reinstall)
     check_files(work, expected, database)
     reinstall["retained"] = len(expected)
+    reinstall["shortcuts"] = observe_shortcuts(program)
+    if cleanup:
+        uninstall_program(work, program, final_uninstaller, expected, database, steps.setdefault("control-cleanup", {}),
+                          label="control-cleanup")
+
+    require(not receipt.get("workbenchCheckError"), "Live Workbench guard verification failed.")
+    require(not receipt.get("legacyResidueDetected"), "Legacy files, uninstall metadata or shortcuts remain after registered uninstall.")
+
 
 def main():
     try:
@@ -441,15 +571,10 @@ def main():
     except (Refusal, OSError, KeyError) as error:
         print("REFUSED before downloads or installation:", safe_text(str(error)), file=sys.stderr)
         return 3
-    scenario = os.environ.get("PMLTWIN_TEST_SCENARIO")
-    if scenario not in ("upgrade", "clean"):
-        print("REFUSED: Choose the approved upgrade or clean scenario.", file=sys.stderr)
-        return 3
     version = sys.getwindowsversion()
     receipt = {
-        "scenario": scenario,
         "status": "failed",
-        "scope": "Real public installers, synthetic user data, no AVEVA runtime",
+        "scope": "Real installers, generated unsigned candidate and synthetic user data",
         "commit": os.environ["GITHUB_SHA"],
         "runner": {
             "environment": os.environ["RUNNER_ENVIRONMENT"], "imageOS": os.environ.get("ImageOS"),
@@ -457,23 +582,47 @@ def main():
             "elevated": True, "filesystem": fs_type(temp), "volume": temp.drive,
         },
         "steps": {},
+        "scenarios": {},
+        "unverified": ["ordinary-user UAC", "live AVEVA or MCP data", "full reset and first use",
+                       "Workbench-created preset or knowledge item readback"],
     }
+    expected_errors = (CheckFailed, OSError, ValueError, KeyError, StopIteration, subprocess.TimeoutExpired, sqlite3.Error)
     try:
-        run_lifecycle(temp, receipt)
-        internal_error_phases = [
-            name for name, phase in receipt["steps"].items() if phase.get("setup", {}).get("internalErrors")
-        ]
-        require(not internal_error_phases, "Inno logged internal errors in " + ", ".join(internal_error_phases))
-        receipt["status"] = "passed"
-        return 0
-    except (CheckFailed, OSError, ValueError, KeyError, subprocess.TimeoutExpired, sqlite3.Error) as error:
+        require(not registrations(), "AppId already registered on the runner. Lifecycle refused.")
+        reports = Path(os.environ["LOCALAPPDATA"]).resolve() / "YuzuhaToolkit" / "SetupReports"
+        require(not reports.exists(), "Existing PmlTwin setup reports on the runner. Lifecycle refused.")
+        work = Path(tempfile.mkdtemp(dir=temp, prefix="PmlTwin QA ")).resolve()
+        receipt["runner"]["fixtureRoot"] = "$RUNNER_TEMP/" + work.name
+        steps = receipt["steps"]
+        old = fetch_release(work, OLD, steps.setdefault("media-0.3.3", {}))
+        public_media = fetch_release(work, NEW, steps.setdefault("media-public-0.3.5.6", {}))
+        compile_root = work / "Build"
+        compile_root.mkdir()
+        build = runpy.run_path(str(Path(__file__).with_name("hosted_lifecycle_candidate.py")))["build_candidate"]
+        candidate = steps["candidate"] = {}
+        media = build(compile_root, Path(__file__).resolve().parents[2], public_media, NEW,
+                      candidate, require, sha, safe_text)
+        release = replace(NEW, setup_size=candidate["setupBytes"], setup_sha=candidate["setupSha256"])
+        for label in ("clean", "upgrade"):
+            result = receipt["scenarios"][label] = {"status": "failed", "candidateSha256": release.setup_sha}
+            print(f"Lifecycle scenario: {label}", flush=True)
+            try:
+                run_lifecycle(work / label, reports, label, old, release, media, result, cleanup=(label == "clean"))
+                result["status"] = "passed"
+            except expected_errors as error:
+                result["error"] = safe_text(str(error))
+        if all(item["status"] == "passed" for item in receipt["scenarios"].values()):
+            receipt["status"] = "passed"
+            return 0
+        return 1
+    except expected_errors as error:
         receipt["error"] = safe_text(str(error))
         return 1
     finally:
         print("PMLTWIN_LIFECYCLE_RECEIPT=" + json.dumps(receipt, ensure_ascii=True), flush=True)
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as output:
-            output.write("\n## PmlTwin published Windows installer lifecycle\n\n")
-            output.write("Real Setup and registered uninstaller, synthetic data, no AVEVA or license test.\n\n")
+            output.write("\n## PmlTwin hosted installer repair validation\n\n")
+            output.write("One generated candidate was used in both paths. All workspaces are synthetic.\n\n")
             output.write("\x60\x60\x60json\n" + json.dumps(receipt, indent=2, ensure_ascii=True) + "\n\x60\x60\x60\n")
 
 

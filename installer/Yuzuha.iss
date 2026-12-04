@@ -68,7 +68,8 @@ Source: "{#PayloadDir}\setup\Yuzuha.SetupBridge.exe"; Flags: dontcopy
 Source: "{#PayloadDir}\setup\Newtonsoft.Json.dll"; Flags: dontcopy
 Source: "{#PayloadDir}\.setup-payload.json"; Flags: dontcopy
 #ifndef ProgramUpgradePreview
-Source: "{#PayloadDir}\*"; DestDir: "{app}"; Excludes: "\PMLLIB\*,\PMLUI\*,\deployment\*,PMLLIB.zip,PMLUI.zip,pml.index"; Flags: ignoreversion overwritereadonly recursesubdirs createallsubdirs; Check: ShouldCopyProgramFile
+; Keep this file-only Check off directory entries synthesized by createallsubdirs.
+Source: "{#PayloadDir}\*"; DestDir: "{app}"; Excludes: "\PMLLIB\*,\PMLUI\*,\deployment\*,PMLLIB.zip,PMLUI.zip,pml.index"; Flags: ignoreversion overwritereadonly recursesubdirs; Check: ShouldCopyProgramFile
 Source: "{#PayloadDir}\deployment\{#AppVersion}\*"; DestDir: "{app}\deployment\{#AppVersion}"; Flags: ignoreversion overwritereadonly recursesubdirs nocompression; Check: ShouldCopyProgramFile
 
 #ifdef RetainedFileEntries
@@ -491,11 +492,37 @@ begin
   Result := FailureCode;
 end;
 
+{ The copied Inno phase prefixes these two internal arguments. If Inno
+  re-launched through UAC, its original caller's window follows them. }
+function InitialUninstallWaitWindow(OriginalExe: String): String;
+var Tail, Prefix: String; Space, I: Integer;
+begin
+  Result := '';
+  Tail := GetCmdTail;
+  Prefix := '/SECONDPHASE=' + Q(OriginalExe) + ' /FIRSTPHASEWND=$';
+  if LowerCase(Copy(Tail, 1, Length(Prefix))) <> LowerCase(Prefix) then Exit;
+  Delete(Tail, 1, Length(Prefix));
+  Space := Pos(' ', Tail);
+  if Space = 0 then Exit;
+  Tail := Trim(Copy(Tail, Space + 1, Length(Tail)));
+  Prefix := '/INITPROCWND=$';
+  if LowerCase(Copy(Tail, 1, Length(Prefix))) <> LowerCase(Prefix) then Exit;
+  Delete(Tail, 1, Length(Prefix));
+  Space := Pos(' ', Tail);
+  if Space <> 0 then Delete(Tail, Space, Length(Tail));
+  if (Length(Tail) < 1) or (Length(Tail) > 8) then Exit;
+  for I := 1 to Length(Tail) do
+    if Pos(LowerCase(Copy(Tail, I, 1)), '0123456789abcdef') = 0 then Exit;
+  Result := Tail;
+end;
+
 function InitializeUninstall: Boolean;
-var Error: String;
+var Error, OriginalExe: String;
 begin
   ReportFile := ExpandConstant('{tmp}\yuzuha-uninstall-error.txt');
-  Error := Bridge(ExpandConstant('{app}\setup\Yuzuha.SetupBridge.exe'),'check-program-remove',Q(ExpandConstant('{app}')),SW_HIDE);
+  OriginalExe := ExpandConstant('{uninstallexe}');
+  Error := Bridge(ExpandConstant('{app}\setup\Yuzuha.SetupBridge.exe'),'check-program-remove',
+    Q(ExpandConstant('{app}')) + ' ' + Q(OriginalExe) + ' ' + Q(InitialUninstallWaitWindow(OriginalExe)),SW_HIDE);
   Result := Error = '';
   if not Result then SuppressibleMsgBox(Error,mbError,MB_OK,IDOK);
 end;

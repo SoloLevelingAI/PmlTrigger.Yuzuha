@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   lifecycle:
-    name: Published Windows installer - ${{ matrix.scenario }}
+    name: Repair candidate build, clean install and upgrade
     if: >-
       github.repository == 'SoloLevelingAI/PmlTrigger.Yuzuha' &&
       github.event.repository.private == false &&
@@ -17,19 +17,14 @@ jobs:
       github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 18
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: [upgrade, clean]
     steps:
       - name: Check out the reviewed test commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Verify media and run the real Windows installers
+      - name: Build one pinned candidate and run both Windows installation paths
         env:
           PMLTWIN_RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          PMLTWIN_TEST_SCENARIO: ${{ matrix.scenario }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

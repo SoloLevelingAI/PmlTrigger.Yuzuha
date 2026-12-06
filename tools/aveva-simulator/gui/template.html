@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>PmlTwin Simulation Workbench</title>
+<style>
+:root{color-scheme:light;--ink:#192a35;--muted:#4d6573;--hair:#cad6da;--paper:#f7f8f3;--white:#fff;--accent:#29576f;--soft:#e7f0f4;--warn:#84501c;--wbg:#faecd7;--pass:#29614f;--pbg:#e6f1e7}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:1150px;margin:0 auto;padding:32px 36px 50px}.mast,.receipt-head,.controls{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.kicker{letter-spacing:.12em;text-transform:uppercase;font-size:.78rem;font-weight:800;color:var(--accent)}h1{font-size:clamp(1.9rem,4vw,3rem);line-height:1.12;margin:.25em 0}h2{font-size:1.23rem;margin:0}p{margin:.35em 0;color:var(--muted)}
+.panel,.card{border:1px solid var(--hair);border-radius:12px;background:var(--white);padding:18px}.panel{margin:22px 0}.controls{justify-content:flex-start}.field{display:grid;gap:4px;flex:1}label{font-weight:700}button,select{font:inherit;color:inherit;border:1px solid #a2b5bf;border-radius:8px;background:var(--white);min-height:44px;padding:8px 13px}button{font-weight:650;cursor:pointer}button:hover,select:hover{border-color:var(--accent);background:var(--soft)}button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.primary{color:white;background:var(--accent);border-color:var(--accent)}.primary:hover{background:#1b465c}.tag{display:inline-block;padding:4px 8px;border-radius:6px;background:var(--soft);color:var(--accent);font-size:.83rem;font-weight:750}.tag[data-tone=warn]{background:var(--wbg);color:var(--warn)}.tag[data-tone=pass]{background:var(--pbg);color:var(--pass)}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.card{display:flex;flex-direction:column;gap:11px}.card p{margin:0;min-height:48px}.card .tag{align-self:flex-start}.card button{margin-top:auto;text-align:left}.ribbon{grid-column:span 4}.ribbon .buttons{display:flex;gap:8px;flex-wrap:wrap}.receipt-list{display:grid;gap:6px;padding-left:25px;overflow-wrap:anywhere}.receipt-list li::marker{color:var(--accent);font-weight:bold}.empty{color:var(--muted)}details{margin-top:13px}summary{cursor:pointer;color:var(--accent)}pre{font-size:.83rem;white-space:pre-wrap;overflow-wrap:anywhere}.notice{border-left:4px solid var(--accent);padding-left:12px;margin-top:18px}.side{margin-top:8px;font-size:.92rem}
+@media(max-width:800px){main{padding:22px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.ribbon{grid-column:span 2}}
+@media(max-width:440px){main{padding:16px}.grid{grid-template-columns:1fr}.ribbon{grid-column:span 1}}
+</style>
+</head>
+<body><main>
+<header class="mast"><div><div class="kicker" data-t="eyebrow"></div><h1 data-t="title"></h1><p data-t="intro"></p></div><button id="language" type="button">简体中文</button></header>
+<section class="panel" aria-labelledby="scenario-heading">
+  <div class="controls">
+    <div class="field"><label for="scenario" id="scenario-heading" data-t="scenario"></label><select id="scenario"></select></div>
+    <button id="run" type="button" class="primary" data-t="run"></button><button id="reset" type="button" data-t="reset"></button>
+  </div>
+  <div class="notice"><span class="tag" id="source"></span><p id="source-description"></p></div>
+</section>
+<section class="grid" aria-label="Workflow">
+  <article class="card"><h2 data-t="license"></h2><p data-t="licenseTip"></p><span class="tag" id="state-license"></span><button data-action="license" data-t="checkLicense" type="button"></button></article>
+  <article class="card"><h2 data-t="login"></h2><p data-t="loginTip"></p><span class="tag" id="state-login"></span><button data-action="login" data-t="checkLogin" type="button"></button></article>
+  <article class="card"><h2 data-t="host"></h2><p data-t="hostTip"></p><span class="tag" id="state-host"></span><button data-action="host" data-t="checkHost" type="button"></button></article>
+  <article class="card"><h2 data-t="dynamic"></h2><p data-t="dynamicTip"></p><span class="tag" id="state-dynamic"></span><button data-action="dynamic" data-t="checkDynamic" type="button"></button></article>
+  <article class="card ribbon"><h2 data-t="static"></h2><p data-t="staticTip"></p><span class="tag" id="state-static"></span><div class="buttons"><button data-action="preview" data-t="preview" type="button"></button><button data-action="apply" data-t="apply" type="button"></button><button data-action="readback" data-t="readback" type="button"></button></div></article>
+</section>
+<section class="panel" aria-labelledby="receipt-heading"><div class="receipt-head"><h2 id="receipt-heading" data-t="receipt"></h2><button id="export" type="button" data-t="export"></button></div>
+<p id="announcement" role="status" aria-live="polite"></p><ol id="receipts" class="receipt-list"></ol><details><summary data-t="raw"></summary><pre id="raw"></pre></details></section>
+</main><script>
+/*@@ENGINE@@*/
+/*@@CONTROLLER@@*/
+</script></body></html>

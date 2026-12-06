@@ -7,9 +7,10 @@
 <title>PmlTwin Simulation Workbench</title>
 <style>
 :root{color-scheme:light;--ink:#192a35;--muted:#4d6573;--hair:#cad6da;--paper:#f7f8f3;--white:#fff;--accent:#29576f;--soft:#e7f0f4;--warn:#84501c;--wbg:#faecd7;--pass:#29614f;--pbg:#e6f1e7}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
-main{max-width:1150px;margin:0 auto;padding:32px 36px 50px}.mast,.receipt-head,.controls{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.kicker{letter-spacing:.12em;text-transform:uppercase;font-size:.78rem;font-weight:800;color:var(--accent)}h1{font-size:clamp(1.9rem,4vw,3rem);line-height:1.12;margin:.25em 0}h2{font-size:1.23rem;margin:0}p{margin:.35em 0;color:var(--muted)}
-.panel,.card{border:1px solid var(--hair);border-radius:12px;background:var(--white);padding:18px}.panel{margin:22px 0}.controls{justify-content:flex-start}.field{display:grid;gap:4px;flex:1}label{font-weight:700}button,select{font:inherit;color:inherit;border:1px solid #a2b5bf;border-radius:8px;background:var(--white);min-height:44px;padding:8px 13px}button{font-weight:650;cursor:pointer}button:hover,select:hover{border-color:var(--accent);background:var(--soft)}button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.primary{color:white;background:var(--accent);border-color:var(--accent)}.primary:hover{background:#1b465c}.tag{display:inline-block;padding:4px 8px;border-radius:6px;background:var(--soft);color:var(--accent);font-size:.83rem;font-weight:750}.tag[data-tone=warn]{background:var(--wbg);color:var(--warn)}.tag[data-tone=pass]{background:var(--pbg);color:var(--pass)}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:linear-gradient(180deg,#e6edf0 0,#f7f8f3 290px);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:1170px;margin:0 auto;padding:32px 36px 50px}.mast,.receipt-head,.controls{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.kicker{letter-spacing:.12em;text-transform:uppercase;font-size:.78rem;font-weight:800;color:var(--accent)}h1{font-size:clamp(1.9rem,4vw,3rem);line-height:1.12;margin:.25em 0}h2{font-size:1.23rem;margin:0}p{margin:.35em 0;color:var(--muted)}
+[hidden]{display:none!important}.navigation{display:flex;gap:8px;flex-wrap:wrap;margin:22px 0 0}.navigation button[aria-pressed=true]{color:#fff;background:#29576f}.catalog-layout{display:grid;grid-template-columns:minmax(230px,1fr) 2fr;gap:14px}.catalog-layout select{width:100%}.catalog-layout h2{margin-bottom:7px}.catalog-layout input{font:inherit;max-width:100%;margin-top:12px}.result-list{list-style:none;padding:0;margin:.75rem 0 0}.result-list li{padding:10px 0;border-top:1px solid var(--hair);display:grid;grid-template-columns:90px 120px 1fr;column-gap:10px;align-items:center}.result-list code{overflow-wrap:anywhere;font:0.9rem/1.45 ui-monospace,Consolas,monospace}.result-list .tag{justify-self:start}.error{color:#8a3c22}.work-title{margin-top:15px}.catalog-layout .field{margin-top:15px}.actions-row{display:flex;gap:10px;margin-top:13px;flex-wrap:wrap}@media(max-width:700px){.catalog-layout{grid-template-columns:1fr}.result-list li{grid-template-columns:1fr;gap:6px}}
+.panel,.card{border:1px solid var(--hair);border-radius:12px;background:var(--white);padding:18px}.panel{margin:22px 0}.controls{justify-content:flex-start}.field{display:grid;gap:4px;flex:1}label{font-weight:700}.catalog-import{margin-top:6px}.work-title+div .panel{margin-top:14px}button,select{font:inherit;color:inherit;border:1px solid #a2b5bf;border-radius:8px;background:var(--white);min-height:44px;padding:8px 13px}button{font-weight:650;cursor:pointer}button:hover,select:hover{border-color:var(--accent);background:var(--soft)}button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.primary{color:white;background:var(--accent);border-color:var(--accent)}.primary:hover{background:#1b465c}.tag{display:inline-block;padding:4px 8px;border-radius:6px;background:var(--soft);color:var(--accent);font-size:.83rem;font-weight:750}.tag[data-tone=warn]{background:var(--wbg);color:var(--warn)}.tag[data-tone=pass]{background:var(--pbg);color:var(--pass)}
 .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.card{display:flex;flex-direction:column;gap:11px}.card p{margin:0;min-height:48px}.card .tag{align-self:flex-start}.card button{margin-top:auto;text-align:left}.ribbon{grid-column:span 4}.ribbon .buttons{display:flex;gap:8px;flex-wrap:wrap}.receipt-list{display:grid;gap:6px;padding-left:25px;overflow-wrap:anywhere}.receipt-list li::marker{color:var(--accent);font-weight:bold}.empty{color:var(--muted)}details{margin-top:13px}summary{cursor:pointer;color:var(--accent)}pre{font-size:.83rem;white-space:pre-wrap;overflow-wrap:anywhere}.notice{border-left:4px solid var(--accent);padding-left:12px;margin-top:18px}.side{margin-top:8px;font-size:.92rem}
 @media(max-width:800px){main{padding:22px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.ribbon{grid-column:span 2}}
 @media(max-width:440px){main{padding:16px}.grid{grid-template-columns:1fr}.ribbon{grid-column:span 1}}
@@ -17,6 +18,24 @@ main{max-width:1150px;margin:0 auto;padding:32px 36px 50px}.mast,.receipt-head,.
 </head>
 <body><main>
 <header class="mast"><div><div class="kicker" data-t="eyebrow"></div><h1 data-t="title"></h1><p data-t="intro"></p></div><button id="language" type="button">简体中文</button></header>
+<nav class="navigation" aria-label="Workbench">
+<button id="tab-catalog" type="button" aria-pressed="true" aria-controls="catalog-page" data-t="catalogTab"></button>
+<button id="tab-simulator" type="button" aria-pressed="false" aria-controls="simulator-page" data-t="simulatorTab"></button></nav>
+<section id="catalog-page">
+<div class="work-title"><h2 data-t="catalogTitle"></h2><p data-t="catalogIntro"></p></div>
+<div class="catalog-layout">
+<section class="panel" aria-labelledby="catalog-input"><h2 id="catalog-input" data-t="catalogInputs"></h2>
+<p id="catalog-source"></p>
+<button id="catalog-import" class="catalog-import" type="button" data-t="importCatalog" aria-controls="catalog-file"></button>
+<input id="catalog-file" type="file" accept=".json,application/json" hidden>
+<div class="field"><label for="catalog-item" data-t="selectItem"></label><select id="catalog-item"></select></div>
+<div class="actions-row"><button id="catalog-read" class="primary" type="button" data-t="inspectCatalog"></button>
+<button id="catalog-demo" type="button" data-t="restoreDemo"></button></div>
+<p id="catalog-status" role="status"></p></section>
+<section class="panel" aria-labelledby="catalog-result"><div class="receipt-head"><h2 id="catalog-result" data-t="directReferences"></h2><button id="catalog-export" type="button" data-t="exportCatalog"></button></div>
+<p id="catalog-summary"></p><ul id="catalog-refs" class="result-list"></ul></section>
+</div></section>
+<div id="simulator-page" hidden>
 <section class="panel" aria-labelledby="scenario-heading">
   <div class="controls">
     <div class="field"><label for="scenario" id="scenario-heading" data-t="scenario"></label><select id="scenario"></select></div>
@@ -33,7 +52,7 @@ main{max-width:1150px;margin:0 auto;padding:32px 36px 50px}.mast,.receipt-head,.
 </section>
 <section class="panel" aria-labelledby="receipt-heading"><div class="receipt-head"><h2 id="receipt-heading" data-t="receipt"></h2><button id="export" type="button" data-t="export"></button></div>
 <p id="announcement" role="status" aria-live="polite"></p><ol id="receipts" class="receipt-list"></ol><details><summary data-t="raw"></summary><pre id="raw"></pre></details></section>
-</main><script>
+</div></main><script>
 /*@@ENGINE@@*/
 /*@@CONTROLLER@@*/
 </script></body></html>

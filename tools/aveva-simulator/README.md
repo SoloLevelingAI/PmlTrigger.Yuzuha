@@ -10,3 +10,16 @@ A browser workbench and terminal simulator for exercising PmlTwin workflows inde
 The bundled scenarios are synthetic. The happy path exercises mock license, sign-in, Host and Ribbon; the three fault scenarios keep later steps from falsely reporting success. Receipts always identify the offline origin and set `runtimeVerified` to false.
 
 The observed mode deliberately lacks evidence in this source checkout. Never substitute synthetic data for observed evidence. For a private replay, a separately reviewed, sanitized receipt and checksum index can be provided locally under `fixtures/`. Its index must bind the E3D release and source; the checksum confirms file consistency, not authenticity. Static evidence cannot establish live Ribbon loading, real license checkout, or login. Do not collect passwords or copy vendor implementation.
+
+## Catalogue references
+
+The GUI starts on **Catalogue**. The demo contains two resolved references and one missing target. Import a neutral snapshot with schema `pmltwin.catalog/1` to inspect its direct references without connecting to AVEVA. Malformed imports keep the prior snapshot. The CLI uses the same parser:
+
+```sh
+node sim.mjs catalog --item /DEMO/PIPE-ELBOW-080
+node sim.mjs catalog --file snapshot.json --item /PROJECT/PART --json --strict
+node catalog.test.mjs
+node gui/contrast.test.mjs
+```
+
+See [design review](DESIGN-REVIEW.md) for acceptance and CLI exit codes. Files are read-only and neither interface treats imports as live AVEVA evidence.

@@ -1,7 +1,19 @@
 const words={
+catalogTab:['Catalogue','目录库'],simulatorTab:['Simulation','仿真'],
+catalogTitle:['Trace a catalogue item','查看目录件引用'],
+catalogIntro:['Inspect direct references and find missing data before handoff. No live engineering project is connected.','交接前找出直接引用和缺项，不连接真实工程。'],
+catalogInputs:['Source and item','数据来源与目录件'],importCatalog:['Import snapshot JSON','导入 JSON 快照'],
+selectItem:['Catalogue item','目录件'],inspectCatalog:['Read references','读取引用'],restoreDemo:['Use demo data','恢复演示数据'],
+directReferences:['Direct references','直接引用'],exportCatalog:['Export receipt','导出回执'],
+catalogEmpty:['Select an item and read its references.','选择目录件并读取引用。'],
+demoSource:['Synthetic demo snapshot','人工演示快照'],localSource:['Imported snapshot · not live-verified','已导入快照，未经实机核验'],
+resolved:['Found','已找到'],unresolved:['Missing','缺失'],importFailed:['Import rejected. The previous snapshot is still open.','导入被拒，原快照仍保留。'],
+imported:['Snapshot loaded. Select an item to inspect.','快照已载入，选择目录件后查看引用。'],
+catalogReady:['Reference report ready.','引用报告已生成。'],badSize:['Choose a JSON file no larger than 1 MiB.','请选择不超过 1 MiB 的 JSON 文件。'],
+
 eyebrow:['E3D 3.1  /  OFFLINE LAB','E3D 3.1  /  离线实验台'],
-title:['PmlTwin Simulation Workbench','PmlTwin 仿真工作台'],
-intro:['Rehearse license, sign-in, Host and Ribbon without launching AVEVA.','不用启动 AVEVA，即可演练许可、登录、Host 和 Ribbon。'],
+title:['PmlTwin Workbench','PmlTwin 仿真工作台'],
+intro:['Inspect engineering snapshots or rehearse launch workflows, entirely offline.','不用启动 AVEVA，即可演练许可、登录、Host 和 Ribbon。'],
 scenario:['Scenario','场景'],run:['Run scenario','运行场景'],reset:['Reset','重置'],
 license:['License','许可'],login:['Project sign-in','工程登录'],host:['Host session','Host 会话'],dynamic:['Live Ribbon','动态 Ribbon'],
 licenseTip:['Check the scenario outcome; no seats are consumed.','检查场景结果，不占用真实席位。'],
@@ -67,6 +79,7 @@ function render(){
   }));
   byId('raw').textContent=history.map(x=>JSON.stringify({...x,message:localized(x)})).join('\n')||l('empty');
   byId('export').disabled=history.length===0;
+  renderCatalog();
 }
 function execute(action){history.push(sim(action,zh));if(history.length>100)history.shift();}
 function showLatest(){render();byId('announcement').textContent=history.length?localized(history.at(-1)):l('empty');}
@@ -83,4 +96,49 @@ byId('export').addEventListener('click',()=>{
   const link=document.createElement('a');link.href=url;link.download='pmltwin-offline-receipts.jsonl';link.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 });
+let catalog=readCatalog(demoCatalog,'synthetic'), report=catalog.lookup(demoCatalog.items[0].id), catalogNotice='';
+function renderCatalog(){
+ const s=byId('catalog-item'),selection=s.value||report?.item.id||'';
+ s.replaceChildren(...catalog.ids.map(id=>{const o=document.createElement('option');o.value=id;o.textContent=id;return o;}));
+ if(catalog.ids.includes(selection))s.value=selection;
+ byId('catalog-source').textContent=l(catalog.origin==='synthetic'?'demoSource':'localSource')+'  /  '+catalog.project;
+ byId('catalog-summary').textContent=report?report.item.id+'  ·  '+(zh?report.references.length+' 条直接引用，'+report.unresolved+' 条缺失':report.references.length+' direct references · '+report.unresolved+' missing'):l('catalogEmpty');
+ byId('catalog-refs').replaceChildren(...(report?.references??[]).map(r=>{
+    const line=document.createElement('li'),tag=document.createElement('span'),kind=document.createElement('span'),target=document.createElement('code');
+    tag.className='tag';tag.dataset.tone=r.status==='resolved'?'pass':'warn';tag.textContent=l(r.status);
+    kind.textContent=r.kind;target.textContent=r.target;line.append(tag,kind,target);return line;
+ }));
+ byId('catalog-export').disabled=!report;
+ byId('catalog-read').disabled=catalog.ids.length===0;
+ byId('catalog-status').textContent=catalogNotice?l(catalogNotice):'';
+}
+function page(which){
+ const isCatalog=which==='catalog';
+ byId('catalog-page').hidden=!isCatalog;byId('simulator-page').hidden=isCatalog;
+ byId('tab-catalog').setAttribute('aria-pressed',String(isCatalog));
+ byId('tab-simulator').setAttribute('aria-pressed',String(!isCatalog));
+}
+byId('catalog-import').onclick=()=>{const input=byId('catalog-file');input.value='';input.click();};
+byId('tab-catalog').onclick=()=>page('catalog');
+byId('tab-simulator').onclick=()=>page('simulator');
+byId('catalog-item').onchange=()=>{report=null;catalogNotice='';renderCatalog();};
+byId('catalog-read').onclick=()=>{report=catalog.lookup(byId('catalog-item').value);catalogNotice='catalogReady';renderCatalog();};
+byId('catalog-demo').onclick=()=>{catalog=readCatalog(demoCatalog,'synthetic');report=catalog.lookup(demoCatalog.items[0].id);catalogNotice='';byId('catalog-file').value='';byId('catalog-item').value=report.item.id;renderCatalog();};
+let importEpoch=0;
+byId('catalog-demo').addEventListener('click',()=>importEpoch++);
+byId('catalog-file').onchange=async e=>{
+ const f=e.target.files[0], epoch=++importEpoch;if(!f)return;
+ if(f.size>1048576){catalogNotice='badSize';renderCatalog();return;}
+ try{
+  const next=readCatalog(JSON.parse((await f.text()).replace(/^\uFEFF/,'')),'imported');
+  if(epoch!==importEpoch)return;
+  catalog=next;report=null;catalogNotice='imported';
+ }catch{if(epoch!==importEpoch)return;catalogNotice='importFailed';}
+ renderCatalog();
+};
+byId('catalog-export').onclick=()=>{
+ if(!report)return;
+ const href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+'\n'],{type:'application/json'}));
+ const link=document.createElement('a');link.href=href;link.download='pmltwin-catalog-receipt.json';link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);
+};
 start();showLatest();

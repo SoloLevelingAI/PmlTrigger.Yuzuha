@@ -1,15 +1,19 @@
+import { startCatalog } from './catalog-cli.mjs';
 import { createInterface } from 'node:readline';
 import { makeSimulator, scenarios, keyboard } from './engine.mjs';
 import { observedDigest } from './evidence.mjs';
 
 const args=process.argv.slice(2);
+if(args[0]==='catalog')process.exit(startCatalog(args.slice(1)));
 let scenario='happy', zh=false, json=false;
 const actions=[];
 for(let i=0;i<args.length;i++){
   const a=args[i];
+  if(a==='--version'){console.log('pmltwin offline workbench 0.2.0');process.exit(0);}
   if(a==='--help'){
     console.log('Usage: node sim.mjs [--zh] [--json] [--scenario observed|happy|license-denied|login-rejected|host-unavailable] [action ...]');
     console.log('Actions: status, '+keyboard.join(', '));
+    console.log('Read an offline catalogue snapshot: node sim.mjs catalog --help');
     process.exit(0);
   }
   if(a==='--zh')zh=true;
@@ -19,6 +23,8 @@ for(let i=0;i<args.length;i++){
   else actions.push(a);
 }
 if(!scenarios.has(scenario)){console.error('Unknown scenario. Use --help.');process.exit(2);}
+const invalid=actions.find(action=>action!=='status'&&!keyboard.includes(action));
+if(invalid){console.error('Unknown action: '+JSON.stringify(invalid)+'. Use --help.');process.exit(2);}
 const simulator=makeSimulator(scenario, scenario==='observed'?observedDigest():null);
 const emit=(action)=>{
   const x=simulator(action,zh);

@@ -1,0 +1,34 @@
+{
+  "schema": "pmltwin.catalog/1",
+  "project": "DEMO",
+  "items": [
+    {
+      "id": "/DEMO/PIPE-ELBOW-080",
+      "type": "Catalogue item",
+      "refs": [
+        {
+          "kind": "Geometry",
+          "target": "/DEMO/ELBOW-GEOMETRY-080"
+        },
+        {
+          "kind": "Dimensions",
+          "target": "/DEMO/ELBOW-DIMENSIONS-080"
+        },
+        {
+          "kind": "Material",
+          "target": "/DEMO/CS-MATERIAL"
+        }
+      ]
+    },
+    {
+      "id": "/DEMO/ELBOW-GEOMETRY-080",
+      "type": "Geometry set",
+      "refs": []
+    },
+    {
+      "id": "/DEMO/ELBOW-DIMENSIONS-080",
+      "type": "Dimension set",
+      "refs": []
+    }
+  ]
+}

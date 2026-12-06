@@ -27,11 +27,12 @@ const tests= [
   ()=>check(['--scenario','host-unavailable','license','login','host','dynamic'],['simulated-granted','simulated-signed-in','simulated-unavailable','prerequisite-missing']),
   ()=>check(['--scenario','happy','login','host','dynamic','reset','host'],['prerequisite-missing','prerequisite-missing','prerequisite-missing','reset','prerequisite-missing']),
   ()=>{const [x]=check(['--scenario','happy','license'],['simulated-granted']);assert.equal(x.evidenceSha256,null);assert.match(x.scenario,/^synthetic:/);},
+  ()=>{const p=spawnSync(process.execPath,[script,'--json','not-an-action'],{encoding:'utf8'});assert.equal(p.status,2);assert.equal(p.stdout,'');assert.match(p.stderr,/Unknown action/);},
   ()=>{const p=spawnSync(process.execPath,[script,'--scenario','made-up'],{encoding:'utf8'});assert.equal(p.status,2);},
   ()=>assert.match(run([],script,'9\n0\n'),/9 语言/),
   ()=>assert.doesNotMatch(run([],script,'0\n'),/[\u3400-\u9fff]/),
   ()=>{const tmp=mkdtempSync(join(tmpdir(),'pmlsim-test-'));try{
-    mkdirSync(join(tmp,'fixtures'));for(const f of ['sim.mjs','engine.mjs','evidence.mjs']) cpSync(join(here,f),join(tmp,f));
+    mkdirSync(join(tmp,'fixtures'));for(const f of ['sim.mjs','engine.mjs','evidence.mjs','catalog.mjs','catalog-cli.mjs']) cpSync(join(here,f),join(tmp,f));
     writeFileSync(join(tmp,'fixtures','ribbon-31-shadow.json'),'{"fictional":true}');
     writeFileSync(join(tmp,'fixtures','approved.sha256.json'),'{"ribbon31Shadow":{"sha256":"0000","classification":"observed-static-shadow","release":"3.1","source":"Synthetic negative test"}}');
     check(['--scenario','observed','status','preview','apply'],['evidence-rejected','evidence-rejected','evidence-rejected'],join(tmp,'sim.mjs'));
